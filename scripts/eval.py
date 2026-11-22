@@ -563,6 +563,12 @@ def run(
     rate_limit = os.getenv("CHAT_RATE_LIMIT", "10/minute")
     print(f"Evaluating against {BASE_URL}  ({len(cases)} cases, {delay}s delay, rate limit {rate_limit})\n")
 
+    # (case_id, seconds) for every case that produced a real answer. Collected
+    # so a model swap can be judged on speed AND quality in one run, not just
+    # pass/fail. ERROR cases (no answer) are excluded so a dead backend doesn't
+    # masquerade as fast.
+    timings: list[tuple[str, float]] = []
+
     for i, case in enumerate(cases):
         if i > 0 and delay > 0:
             time.sleep(delay)
@@ -578,6 +584,7 @@ def run(
             failed += 1
             continue
         elapsed = time.time() - t0
+        timings.append((cid, elapsed))
         failures = _check(answer, http_status, case)
         if failures:
             failed += 1
@@ -591,7 +598,32 @@ def run(
             print(f"[{cid:>4}] PASS  [{case['priority']}]  {display_q!r} ({elapsed:.1f}s)")
 
     print(f"\n{passed} passed, {failed} failed out of {len(cases)}")
+    _print_latency_summary(timings)
     return 1 if failed else 0
+
+
+def _print_latency_summary(timings: list[tuple[str, float]]) -> None:
+    """Latency percentiles + the slowest handful, printed after the pass/fail
+    line. The delay between requests is not included (it's measured per call),
+    but a non-zero --delay still pads wall-clock, so run comparisons with
+    --delay 0."""
+    if not timings:
+        print("Latency: no timed answers (every case errored).")
+        return
+    secs = sorted(t for _, t in timings)
+    n = len(secs)
+
+    def pct(p: float) -> float:
+        # Nearest-rank percentile; fine for a few dozen samples.
+        return secs[min(n - 1, int(round(p / 100 * n + 0.5)) - 1)]
+
+    mean = sum(secs) / n
+    print(f"\nLatency over {n} answered cases (seconds):")
+    print(f"  mean {mean:4.1f}   p50 {pct(50):4.1f}   p90 {pct(90):4.1f}   "
+          f"p95 {pct(95):4.1f}   max {secs[-1]:4.1f}")
+    slowest = sorted(timings, key=lambda x: x[1], reverse=True)[:5]
+    print("  slowest: " + ", ".join(f"{cid} {t:.1f}s" for cid, t in slowest))
+    print("  (run with --delay 0 for comparable numbers between models)")
 
 
 if __name__ == "__main__":
